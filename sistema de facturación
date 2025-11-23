@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""
+DE ALEX RESTAURAN (single-file)
+
+- DB: SQLite (de_alex_restauran.db)
+
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox, simpledialog, filedialog
+import sqlite3, os
+from datetime import datetime
+
+# ---------------- Colors ----------------
+ORANGE = "#FF9800"   # principal
+RED = "#E53935"      # alertas
+BLUE = "#1565C0"     # acciones
+BG = "#FFF8E1"       # fondo
+TEXT = "#000000"
+
+# ---------------- DB path ----------------
+DB = os.path.join(os.path.dirname(__file__), "de_alex_restauran.db")
+
+# ---------------- DB helpers ----------------
+def get_conn():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    conn = get_conn()
+    c = conn.cursor()
+
+    # Empleados
+    c.execute('''CREATE TABLE IF NOT EXISTS empleados (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nombre TEXT,
+        usuario TEXT UNIQUE,
+        salario REAL,
+        tipo TEXT,
+        horario TEXT
+    )''')
+
+    # Productos (menu + inventario)
+    c.execute('''CREATE TABLE IF NOT EXISTS productos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nombre TEXT UNIQUE,
+        precio REAL,
+        stock INTEGER DEFAULT 0,
+        stock_minimo INTEGER DEFAULT 0
+    )''')
+
+    # Mesas y Reservas
+    c.execute('''CREATE TABLE IF NOT EXISTS mesas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        numero INTEGER UNIQUE,
+        capacidad INTEGER,
+        ubicacion TEXT,
+        estado TEXT
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS reservas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mesa_id INTEGER,
+        cliente TEXT,
+        fecha_hora TEXT,
+        personas INTEGER,
+        estado TEXT,
+        created_by INTEGER,
+        FOREIGN KEY(mesa_id) REFERENCES mesas(id)
+    )''')
+
+    # Orders and items
+    c.execute('''CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cliente TEXT,
+        mesa_id INTEGER,
+        empleado_id INTEGER,
+        tipo TEXT,
+        status TEXT,
+        creado_en TEXT
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS order_item (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER,
+        producto_id INTEGER,
+        cantidad INTEGER,
+        precio_unit REAL,
+        estado TEXT,
+        notas TEXT,
+        FOREIGN KEY(order_id) REFERENCES orders(id),
+        FOREIGN KEY(producto_id) REFERENCES productos(id)
+    )''')
+
+    # Kitchen tickets
+    c.execute('''CREATE TABLE IF NOT EXISTS kitchen_ticket (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER,
+        creado_en TEXT,
+        estado TEXT,
+        printed_by INTEGER,
+        FOREIGN KEY(order_id) REFERENCES orders(id)
+    )''')
+
+    # Bills and payments
+    c.execute('''CREATE TABLE IF NOT EXISTS bill (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER,
+        issued_at TEXT,
+        subtotal REAL,
+        tax REAL,
+        tip REAL,
+        total REAL,
+        status TEXT,
+        issued_by INTEGER
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS payment (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bill_id INTEGER,
+        paid_at TEXT,
+        amount REAL,
+        method TEXT,
+        reference TEXT,
+        recorded_by INTEGER,
+        FOREIGN KEY(bill_id) REFERENCES bill(id)
+    )''')
+
+    # Stock movements
+    c.execute('''CREATE TABLE IF NOT EXISTS stock_movement (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        producto_id INTEGER,
+        type TEXT,
+        qty INTEGER,
+        reference TEXT,
+        created_at TEXT,
+        created_by INTEGER,
+        FOREIGN KEY(producto_id) REFERENCES productos(id)
+    )''')
+
+    conn.commit()
+
+    # seed sample data if empty
+    if not c.execute("SELECT 1 FROM empleados LIMIT 1").fetchone():
+        c.executemany("INSERT INTO empleados (nombre, usuario, salario, tipo, horario) VALUES (?, ?, ?, ?, ?)", [
+            ("Lucía","admin",80000,"Gerente","Lun-Vie 9:00-18:00"),
+            ("Luis","coc1",30000,"Cocinero","Lun-Vie 10:00-18:00"),
+            ("Pedro","coc2",30000,"Cocinero","Mar-Dom 12:00-20:00"),
+            ("Ana","mes1",20000,"Mesero","Lun-Dom 10:00-18:00"),
+            ("José","mes2",20000,"Mesero","Lun-Dom 12:00-20:00"),
+            ("Marta","lav",15000,"Lavaplatos","Lun-Vie 8:00-16:00"),
+            ("Carlos","del",18000,"Repartidor","Lun-Sab 14:00-22:00")
+        ])
+
+    if not c.execute("SELECT 1 FROM productos LIMIT 1").fetchone():
+        c.executemany("INSERT INTO productos (nombre, precio, stock, stock_minimo) VALUES (?, ?, ?, ?)", [
+            ("Pescado Frito",350.00,20,5),
+            ("Langosta",1200.00,5,2),
+            ("Camarones",450.00,15,4),
+            ("Coco Loco",180.00,30,8),
+            ("Piña Colada",220.00,25,8)
+        ])
+
+    if not c.execute("SELECT 1 FROM mesas LIMIT 1").fetchone():
+        c.executemany("INSERT INTO mesas (numero, capacidad, ubicacion, estado) VALUES (?, ?, ?, ?)", [
+            (1,4,"Terraza","Libre"),
+            (2,4,"Terraza","Libre"),
+            (3,2,"Interior","Libre"),
+            (4,6,"Playa","Libre"),
+            (5,2,"Interior","Libre")
+        ])
+
+    conn.commit()
+    conn.close()
+
+# ---------------- GUI App ----------------
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("DE ALEX RESTAURAN - Sistema Integral")
+        self.geometry("1200x750")
+        self.config(bg=BG)
+
+        # Header
+        header = tk.Frame(self, bg=ORANGE)
+        header.pack(fill=tk.X)
+        tk.Label(header, text="🍽 DE ALEX RESTAURAN", bg=ORANGE, fg=TEXT, font=("Arial", 22, "bold"), padx=10, pady=8).pack(side=tk.LEFT)
+        tk.Label(header, text="Sistema Integral - Facturación / Cocina / Inventario / RRHH", bg=ORANGE, fg=TEXT, font=("Arial", 12)).pack(side=tk.LEFT, padx=12)
+
+        # Notebook Tabs
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        self.tabs = {}
+        for name in ["Dashboard","Facturación","Cocina","Inventario","Empleados","Mesas/Reservas","Reportes"]:
+            frame = ttk.Frame(self.nb)
+            self.nb.add(frame, text=name)
+            self.tabs[name] = frame
+
+        # Build each tab
+        self.create_dashboard()
+        self.create_billing_tab()
+        self.create_kitchen_tab()
+        self.create_inventory_tab()
+        self.create_employees_tab()
+        self.create_tables_tab()
+        self.create_reports_tab()
+
+    # ---------- Dashboard ----------
+    def create_dashboard(self):
+        f = self.tabs["Dashboard"]
+        for w in f.winfo_children(): w.destroy()
+        tk.Label(f, text="Resumen Rápido", font=("Arial", 16, "bold")).pack(anchor="w", padx=10, pady=8)
+        stats = tk.Frame(f); stats.pack(fill=tk.X, padx=10)
+        conn = get_conn(); c = conn.cursor()
+        low_count = c.execute("SELECT COUNT(*) FROM productos WHERE stock <= stock_minimo").fetchone()[0]
+        open_orders = c.execute("SELECT COUNT(*) FROM orders WHERE status NOT IN ('closed','cancelled')").fetchone()[0]
+        today = datetime.now().strftime("%d/%m/%Y")
+        sales = 0.0
+        try:
+            sales = c.execute("SELECT IFNULL(SUM(total),0) FROM bill WHERE issued_at LIKE ?", (f"%{today}%",)).fetchone()[0] or 0.0
+        except Exception:
+            sales = 0.0
+        conn.close()
+        tk.Label(stats, text=f"Productos en nivel crítico: {low_count}", fg=RED if low_count>0 else "black").grid(row=0,column=0,padx=10, pady=6)
+        tk.Label(stats, text=f"Pedidos abiertos: {open_orders}").grid(row=0,column=1,padx=10, pady=6)
+        tk.Label(stats, text=f"Ventas hoy: RD${sales:.2f}").grid(row=0,column=2,padx=10, pady=6)
+
+    # ---------- Facturación ----------
+    def create_billing_tab(self):
+        f = self.tabs["Facturación"]
+        for w in f.winfo_children(): w.destroy()
+        tk.Label(f, text="Facturación", font=("Arial", 16, "bold")).pack(anchor="w", padx=10, pady=6)
+
+        form = tk.Frame(f); form.pack(side=tk.LEFT, padx=10, pady=6, fill=tk.Y)
+        tk.Label(form, text="Cliente:").grid(row=0,column=0, sticky="w"); self.b_cliente = tk.Entry(form); self.b_cliente.grid(row=0,column=1, pady=2)
+        tk.Label(form, text="Mesa:").grid(row=1,column=0, sticky="w")
+        mesas = [r["numero"] for r in get_conn().cursor().execute("SELECT numero FROM mesas").fetchall()]
+        self.b_mesa = ttk.Combobox(form, values=mesas); self.b_mesa.grid(row=1,column=1, pady=2)
+        tk.Label(form, text="Mesero:").grid(row=2,column=0, sticky="w")
+        emps = [r["nombre"] for r in get_conn().cursor().execute("SELECT nombre FROM empleados").fetchall()]
+        self.b_mesero = ttk.Combobox(form, values=emps); self.b_mesero.grid(row=2,column=1, pady=2)
+        tk.Label(form, text="Tipo:").grid(row=3,column=0, sticky="w"); self.b_type = ttk.Combobox(form, values=["DINEIN","DELIVERY","TAKEAWAY"]); self.b_type.grid(row=3,column=1, pady=2)
+        tk.Label(form, text="Producto:").grid(row=4,column=0, sticky="w")
+        prod_names = [r["nombre"] for r in get_conn().cursor().execute("SELECT nombre FROM productos").fetchall()]
+        self.b_producto = ttk.Combobox(form, values=prod_names); self.b_producto.grid(row=4,column=1, pady=2)
+        tk.Label(form, text="Cantidad:").grid(row=5,column=0, sticky="w"); self.b_cant = tk.Entry(form); self.b_cant.grid(row=5,column=1, pady=2)
+        tk.Button(form, text="Agregar Item", bg=ORANGE, command=self.add_order_item).grid(row=6,column=0,columnspan=2,pady=6)
+
+        # Order items table
+        cols = ("producto","cantidad","precio")
+        self.order_tree = ttk.Treeview(f, columns=cols, show="headings", height=18)
+        for c in cols:
+            self.order_tree.heading(c, text=c.capitalize()); self.order_tree.column(c, width=160, anchor="center")
+        self.order_tree.pack(side=tk.LEFT, padx=10, pady=6, fill=tk.BOTH, expand=True)
+
+        # Right actions
+        right = tk.Frame(f); right.pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=6)
+        tk.Button(right, text="Crear Pedido", bg=BLUE, fg="white", command=self.create_order).pack(fill=tk.X, pady=4)
+        tk.Button(right, text="Generar Factura", bg=ORANGE, command=self.create_bill).pack(fill=tk.X, pady=4)
+        tk.Button(right, text="Limpiar Items", command=lambda: self.order_tree.delete(*self.order_tree.get_children())).pack(fill=tk.X, pady=4)
+        tk.Button(right, text="Exportar Factura (txt)", command=self.export_bill_txt).pack(fill=tk.X, pady=4)
+
+    def add_order_item(self):
+        prod = self.b_producto.get()
+        try:
+            qty = int(self.b_cant.get())
+        except:
+            messagebox.showerror("Error", "Cantidad inválida.")
+            return
+        conn = get_conn(); c = conn.cursor()
+        row = c.execute("SELECT id, precio, stock FROM productos WHERE nombre=?", (prod,)).fetchone()
+        if not row:
+            messagebox.showerror("Error", "Producto no encontrado.")
+            conn.close(); return
+        if qty > row["stock"]:
+            messagebox.showerror("Stock insuficiente", f"Quedan {row['stock']} unidades.")
+            conn.close(); return
+        subtotal = row["precio"] * qty
+        self.order_tree.insert("", "end", values=(prod, qty, f"RD${subtotal:.2f}"))
+        conn.close()
+        self.b_producto.set(""); self.b_cant.delete(0, "end")
+
+    def create_order(self):
+        cliente = self.b_cliente.get()
+        mesa = self.b_mesa.get()
+        mesero = self.b_mesero.get()
+        tipo = self.b_type.get() or "DINEIN"
+        if not mesero:
+            messagebox.showwarning("Aviso", "Seleccione un mesero.")
+            return
+        creado = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = get_conn(); c = conn.cursor()
+        emp = c.execute("SELECT id FROM empleados WHERE nombre=?", (mesero,)).fetchone()
+        emp_id = emp["id"] if emp else None
+        mesa_id = None
+        if mesa:
+            m = c.execute("SELECT id FROM mesas WHERE numero=?", (mesa,)).fetchone()
+            mesa_id = m["id"] if m else None
+        c.execute("INSERT INTO orders (cliente, mesa_id, empleado_id, tipo, status, creado_en) VALUES (?, ?, ?, ?, ?, ?)",
+                  (cliente, mesa_id, emp_id, tipo, "new", creado))
+        order_id = c.lastrowid
+        # add items & decrement stock
+        for it in self.order_tree.get_children():
+            prod_name, qty, _ = self.order_tree.item(it, "values")
+            prod = c.execute("SELECT id, precio, stock FROM productos WHERE nombre=?", (prod_name,)).fetchone()
+            if prod:
+                c.execute("INSERT INTO order_item (order_id, producto_id, cantidad, precio_unit, estado) VALUES (?, ?, ?, ?, ?)",
+                          (order_id, prod["id"], int(qty), prod["precio"], "new"))
+                c.execute("UPDATE productos SET stock = stock - ? WHERE id = ?", (int(qty), prod["id"]))
+                c.execute("INSERT INTO stock_movement (producto_id, type, qty, reference, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+                          (prod["id"], "OUT", int(qty), f"Order {order_id}", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), emp_id))
+        # kitchen ticket
+        c.execute("INSERT INTO kitchen_ticket (order_id, creado_en, estado, printed_by) VALUES (?, ?, ?, ?)",
+                  (order_id, creado, "pending", emp_id))
+        conn.commit(); conn.close()
+        messagebox.showinfo("Pedido creado", f"Pedido {order_id} creado correctamente.")
+        self.order_tree.delete(*self.order_tree.get_children()); self.b_cliente.delete(0,"end"); self.b_mesa.set(""); self.b_mesero.set("")
+        self.update_inventory_table()
+
+    def create_bill(self):
+        order_id = simpledialog.askinteger("Order ID", "Ingrese ID de pedido para facturar (o cancelar para usar último):")
+        conn = get_conn(); c = conn.cursor()
+        if not order_id:
+            row = c.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
+            if not row:
+                messagebox.showerror("Error", "No hay pedidos.")
+                conn.close(); return
+            order_id = row["id"]
+        items = c.execute("""SELECT oi.cantidad, p.precio, p.nombre
+                             FROM order_item oi JOIN productos p ON oi.producto_id=p.id
+                             WHERE oi.order_id=?""", (order_id,)).fetchall()
+        if not items:
+            messagebox.showerror("Error", "Pedido sin items o no encontrado.")
+            conn.close(); return
+        subtotal = sum([it["cantidad"] * it["precio"] for it in items])
+        tax = round(subtotal * 0.18, 2)
+        tip = 0.0
+        total = subtotal + tax + tip
+        issued = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        c.execute("INSERT INTO bill (order_id, issued_at, subtotal, tax, tip, total, status, issued_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                  (order_id, issued, subtotal, tax, tip, total, "unpaid", None))
+        bill_id = c.lastrowid
+        conn.commit(); conn.close()
+        messagebox.showinfo("Factura creada", f"Factura {bill_id} creada. Total: RD${total:.2f}")
+
+    def export_bill_txt(self):
+        bill_id = simpledialog.askinteger("Bill ID", "Ingrese ID de factura para exportar (o cancelar para usar última):")
+        conn = get_conn(); c = conn.cursor()
+        if not bill_id:
+            row = c.execute("SELECT id FROM bill ORDER BY id DESC LIMIT 1").fetchone()
+            if not row:
+                messagebox.showerror("Error", "No hay facturas.")
+                conn.close(); return
+            bill_id = row["id"]
+        bill = c.execute("SELECT * FROM bill WHERE id=?", (bill_id,)).fetchone()
+        order = c.execute("SELECT * FROM orders WHERE id=?", (bill["order_id"],)).fetchone()
+        items = c.execute("SELECT oi.cantidad, p.precio, p.nombre FROM order_item oi JOIN productos p ON oi.producto_id=p.id WHERE oi.order_id=?", (order["id"],)).fetchall()
+        lines = []
+        lines.append("DE ALEX RESTAURAN")
+        lines.append(f"Factura ID: {bill['id']}")
+        lines.append(f"Fecha: {bill['issued_at']}")
+        lines.append(f"Cliente: {order['cliente'] or 'N/A'}")
+        lines.append("---- Items ----")
+        for it in items:
+            lines.append(f"{it['nombre']} x{it['cantidad']} @ RD${it['precio']:.2f} = RD${it['cantidad']*it['precio']:.2f}")
+        lines.append("--------------")
+        lines.append(f"Subtotal: RD${bill['subtotal']:.2f}")
+        lines.append(f"Impuesto (18%): RD${bill['tax']:.2f}")
+        lines.append(f"Total: RD${bill['total']:.2f}")
+        fname = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[('Text','*.txt')], initialfile=f'Factura_{bill_id}.txt')
+        if not fname:
+            conn.close(); return
+        with open(fname, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        conn.close()
+        messagebox.showinfo("Exportado", f"Factura exportada a {fname}")
+
+    # ---------- Kitchen ----------
+    def create_kitchen_tab(self):
+        f = self.tabs["Cocina"]
+        for w in f.winfo_children(): w.destroy()
+        tk.Label(f, text="Área de Cocina - Tickets", font=("Arial", 14, "bold")).pack(anchor="w", padx=10, pady=6)
+        cols = ("ticket","order","creado_en","estado")
+        self.kitchen_tree = ttk.Treeview(f, columns=cols, show="headings", height=20)
+        for c in cols:
+            self.kitchen_tree.heading(c, text=c.capitalize()); self.kitchen_tree.column(c, width=180)
+        self.kitchen_tree.pack(padx=10, pady=6, fill=tk.BOTH, expand=True)
+        btns = tk.Frame(f); btns.pack(pady=6)
+        tk.Button(btns, text="Refrescar", command=self.update_kitchen).pack(side=tk.LEFT, padx=6)
+        tk.Button(btns, text="Marcar en progreso", bg=ORANGE, command=lambda: self.change_kitchen_status('in_progress')).pack(side=tk.LEFT, padx=6)
+        tk.Button(btns, text="Marcar listo", bg=BLUE, fg="white", command=lambda: self.change_kitchen_status('ready')).pack(side=tk.LEFT, padx=6)
+        tk.Button(btns, text="Cerrar ticket", bg=RED, fg="white", command=lambda: self.change_kitchen_status('closed')).pack(side=tk.LEFT, padx=6)
+        self.update_kitchen()
+
+    def update_kitchen(self):
+        self.kitchen_tree.delete(*self.kitchen_tree.get_children())
+        conn = get_conn(); c = conn.cursor()
+        rows = c.execute("SELECT id, order_id, creado_en, estado FROM kitchen_ticket ORDER BY id DESC").fetchall()
+        for r in rows:
+            self.kitchen_tree.insert("", "end", values=(r["id"], r["order_id"], r["creado_en"], r["estado"]))
+        conn.close()
+
+    def change_kitchen_status(self, new_status):
+        sel = self.kitchen_tree.selection()
+        if not sel:
+            messagebox.showwarning("Aviso", "Seleccione un ticket")
+            return
+        ticket_id = self.kitchen_tree.item(sel[0], "values")[0]
+        conn = get_conn(); c = conn.cursor()
+        c.execute("UPDATE kitchen_ticket SET estado=? WHERE id=?", (new_status, ticket_id))
+        conn.commit(); conn.close()
+        self.update_kitchen()
+        messagebox.showinfo("Actualizado", f"Ticket {ticket_id} actualizado a {new_status}")
+
+    # ---------- Inventory ----------
+    def create_inventory_tab(self):
+        f = self.tabs["Inventario"]
+        for w in f.winfo_children(): w.destroy()
+        tk.Label(f, text="Inventario de Cocina", font=("Arial", 14, "bold")).pack(anchor="w", padx=10, pady=6)
+        top = tk.Frame(f); top.pack(fill=tk.X, padx=10)
+        tk.Button(top, text="Agregar/Editar Producto", bg=ORANGE, command=self.open_add_product).pack(side=tk.LEFT, padx=6)
+        tk.Button(top, text="Refrescar", command=self.update_inventory_table).pack(side=tk.LEFT, padx=6)
+        cols = ("nombre","precio","stock","minimo")
+        self.inv_tree = ttk.Treeview(f, columns=cols, show="headings", height=20)
+        for c in cols:
+            self.inv_tree.heading(c, text=c.capitalize()); self.inv_tree.column(c, width=160)
+        self.inv_tree.pack(padx=10, pady=6, fill=tk.BOTH, expand=True)
+        self.update_inventory_table()
+
+    def open_add_product(self):
+        win = tk.Toplevel(self); win.title("Agregar/Editar producto")
+        tk.Label(win, text="Nombre:").grid(row=0,column=0); e1 = tk.Entry(win); e1.grid(row=0,column=1)
+        tk.Label(win, text="Precio:").grid(row=1,column=0); e2 = tk.Entry(win); e2.grid(row=1,column=1)
+        tk.Label(win, text="Stock:").grid(row=2,column=0); e3 = tk.Entry(win); e3.grid(row=2,column=1)
+        tk.Label(win, text="Stock mínimo:").grid(row=3,column=0); e4 = tk.Entry(win); e4.grid(row=3,column=1)
+        def do_add():
+            try:
+                nombre = e1.get(); precio = float(e2.get()); stock = int(e3.get()); minimo = int(e4.get())
+            except:
+                messagebox.showerror("Error", "Datos inválidos"); return
+            conn = get_conn(); c = conn.cursor()
+            existing = c.execute("SELECT id FROM productos WHERE nombre=?", (nombre,)).fetchone()
+            if existing:
+                c.execute("UPDATE productos SET precio=?, stock=?, stock_minimo=? WHERE id=?", (precio, stock, minimo, existing["id"]))
+            else:
+                c.execute("INSERT INTO productos (nombre, precio, stock, stock_minimo) VALUES (?, ?, ?, ?)", (nombre, precio, stock, minimo))
+            conn.commit(); conn.close(); win.destroy(); self.update_inventory_table()
+        tk.Button(win, text="Guardar", bg=ORANGE, command=do_add).grid(row=4,column=0,columnspan=2,pady=6)
+
+    def update_inventory_table(self):
+        self.inv_tree.delete(*self.inv_tree.get_children())
+        conn = get_conn(); c = conn.cursor()
+        rows = c.execute("SELECT nombre, precio, stock, stock_minimo FROM productos ORDER BY nombre").fetchall()
+        for r in rows:
+            tags = ()
+            if r["stock"] <= r["stock_minimo"]:
+                tags = ("low",)
+            self.inv_tree.insert("", "end", values=(r["nombre"], f"RD${r['precio']:.2f}", r["stock"], r["stock_minimo"]), tags=tags)
+        self.inv_tree.tag_configure("low", background="#FFCDD2")  # light red
+        conn.close()
+
+    # ---------- Employees ----------
+    def create_employees_tab(self):
+        f = self.tabs["Empleados"]
+        for w in f.winfo_children(): w.destroy()
+        tk.Label(f, text="Gestión de Empleados", font=("Arial", 14, "bold")).pack(anchor="w", padx=10, pady=6)
+        top = tk.Frame(f); top.pack(fill=tk.X, padx=10)
+        tk.Button(top, text="Agregar Empleado", bg=ORANGE, command=self.open_add_employee).pack(side=tk.LEFT, padx=6)
+        tk.Button(top, text="Refrescar", command=self.update_employees_table).pack(side=tk.LEFT, padx=6)
+        cols = ("nombre","usuario","salario","tipo","horario")
+        self.emp_tree = ttk.Treeview(f, columns=cols, show="headings", height=20)
+        for c in cols:
+            self.emp_tree.heading(c, text=c.capitalize()); self.emp_tree.column(c, width=160)
+        self.emp_tree.pack(padx=10, pady=6, fill=tk.BOTH, expand=True)
+        self.update_employees_table()
+
+    def open_add_employee(self):
+        win = tk.Toplevel(self); win.title("Agregar Empleado")
+        labels = ["Nombre","Usuario","Salario","Tipo","Horario"]; entries = {}
+        for i, lab in enumerate(labels):
+            tk.Label(win, text=lab+":").grid(row=i, column=0); entries[lab] = tk.Entry(win); entries[lab].grid(row=i, column=1)
+        def do_add():
+            try:
+                nombre = entries["Nombre"].get(); usuario = entries["Usuario"].get()
+                salario = float(entries["Salario"].get()); tipo = entries["Tipo"].get(); horario = entries["Horario"].get()
+            except:
+                messagebox.showerror("Error", "Datos inválidos"); return
+            conn = get_conn(); c = conn.cursor()
+            try:
+                c.execute("INSERT INTO empleados (nombre, usuario, salario, tipo, horario) VALUES (?, ?, ?, ?, ?)",
+                          (nombre, usuario, salario, tipo, horario))
+                conn.commit()
+            except sqlite3.IntegrityError:
+                messagebox.showerror("Error", "Usuario ya existe"); conn.close(); return
+            conn.close(); win.destroy(); self.update_employees_table()
+        tk.Button(win, text="Guardar", bg=ORANGE, command=do_add).grid(row=len(labels), column=0, columnspan=2, pady=6)
+
+    def update_employees_table(self):
+        self.emp_tree.delete(*self.emp_tree.get_children())
+        conn = get_conn(); c = conn.cursor()
+        rows = c.execute("SELECT nombre, usuario, salario, tipo, horario FROM empleados ORDER BY nombre").fetchall()
+        for r in rows:
+            self.emp_tree.insert("", "end", values=(r["nombre"], r["usuario"], f"RD${r['salario']:.2f}", r["tipo"], r["horario"]))
+        conn.close()
+
+    # ---------- Tables / Reservations ----------
+    def create_tables_tab(self):
+        f = self.tabs["Mesas/Reservas"]
+        for w in f.winfo_children(): w.destroy()
+        tk.Label(f, text="Mesas y Reservas", font=("Arial", 14, "bold")).pack(anchor="w", padx=10, pady=6)
+        top = tk.Frame(f); top.pack(fill=tk.X, padx=10)
+        tk.Button(top, text="Agregar Reserva", bg=ORANGE, command=self.open_add_reservation).pack(side=tk.LEFT, padx=6)
+        tk.Button(top, text="Refrescar", command=self.update_reservations_table).pack(side=tk.LEFT, padx=6)
+        cols = ("id","mesa","cliente","fecha","personas","estado")
+        self.res_tree = ttk.Treeview(f, columns=cols, show="headings", height=18)
+        for c in cols:
+            self.res_tree.heading(c, text=c.capitalize()); self.res_tree.column(c, width=140)
+        self.res_tree.pack(padx=10, pady=6, fill=tk.BOTH, expand=True)
+        self.update_reservations_table()
+
+    def open_add_reservation(self):
+        win = tk.Toplevel(self); win.title("Agregar Reserva")
+        e1 = ttk.Combobox(win, values=[r["numero"] for r in get_conn().cursor().execute("SELECT numero FROM mesas").fetchall()]); e1.grid(row=0,column=1)
+        tk.Label(win, text="Mesa (numero):").grid(row=0,column=0)
+        tk.Label(win, text="Cliente:").grid(row=1,column=0); e2 = tk.Entry(win); e2.grid(row=1,column=1)
+        tk.Label(win, text="Fecha y hora (YYYY-MM-DD HH:MM):").grid(row=2,column=0); e3 = tk.Entry(win); e3.grid(row=2,column=1)
+        tk.Label(win, text="Personas:").grid(row=3,column=0); e4 = tk.Entry(win); e4.grid(row=3,column=1)
+        def do_add():
+            mesa_num = e1.get(); cliente = e2.get(); fh = e3.get(); personas = int(e4.get() or 1)
+            conn = get_conn(); c = conn.cursor()
+            mesa_row = c.execute("SELECT id FROM mesas WHERE numero=?", (mesa_num,)).fetchone()
+            if not mesa_row:
+                messagebox.showerror("Error","Mesa no encontrada"); conn.close(); return
+            c.execute("INSERT INTO reservas (mesa_id, cliente, fecha_hora, personas, estado, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+                      (mesa_row["id"], cliente, fh, personas, "Confirmada", None))
+            conn.commit(); conn.close(); win.destroy(); self.update_reservations_table()
+        tk.Button(win, text="Guardar", bg=ORANGE, command=do_add).grid(row=4,column=0,columnspan=2,pady=6)
+
+    def update_reservations_table(self):
+        self.res_tree.delete(*self.res_tree.get_children())
+        conn = get_conn(); c = conn.cursor()
+        rows = c.execute('''SELECT r.id, m.numero as mesa, r.cliente, r.fecha_hora, r.personas, r.estado
+                            FROM reservas r LEFT JOIN mesas m ON r.mesa_id=m.id ORDER BY r.fecha_hora DESC''').fetchall()
+        for r in rows:
+            self.res_tree.insert("", "end", values=(r["id"], r["mesa"], r["cliente"], r["fecha_hora"], r["personas"], r["estado"]))
+        conn.close()
+
+    # ---------- Reports ----------
+    def create_reports_tab(self):
+        f = self.tabs["Reportes"]
+        for w in f.winfo_children(): w.destroy()
+        tk.Label(f, text="Reportes", font=("Arial", 14, "bold")).pack(anchor="w", padx=10, pady=6)
+        tk.Button(f, text="Ventas por fecha", bg=ORANGE, command=self.report_sales_by_date).pack(padx=10, pady=6)
+        tk.Button(f, text="Productos críticos (bajo stock)", bg=RED, fg="white", command=self.report_low_stock).pack(padx=10, pady=6)
+        self.report_text = tk.Text(f, height=25)
+        self.report_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+
+    def report_sales_by_date(self):
+        date = simpledialog.askstring("Fecha", "Ingrese fecha (DD/MM/YYYY) para ver ventas:", initialvalue=datetime.now().strftime("%d/%m/%Y"))
+        if not date: return
+        conn = get_conn(); c = conn.cursor()
+        rows = c.execute("SELECT id, issued_at, total FROM bill WHERE issued_at LIKE ?", (f"%{date}%",)).fetchall()
+        self.report_text.delete("1.0","end"); total = 0.0
+        for r in rows:
+            self.report_text.insert("end", f"Factura {r['id']} - Fecha: {r['issued_at']} - Total: RD${r['total']:.2f}\n")
+            total += r['total']
+        self.report_text.insert("end", f"\nTotal ventas: RD${total:.2f}\n")
+        conn.close()
+
+    def report_low_stock(self):
+        conn = get_conn(); c = conn.cursor()
+        rows = c.execute("SELECT nombre, stock, stock_minimo FROM productos WHERE stock <= stock_minimo").fetchall()
+        self.report_text.delete("1.0","end")
+        if not rows:
+            self.report_text.insert("end","No hay productos críticos.\n")
+        for r in rows:
+            self.report_text.insert("end", f"{r['nombre']} - Stock: {r['stock']} (Mínimo: {r['stock_minimo']})\n")
+        conn.close()
+
+# ---------------- Run ----------------
+if __name__ == '__main__':
+    init_db()
+    app = App()
+    app.mainloop()
